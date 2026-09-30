@@ -5,7 +5,7 @@ INTERVAL="${BACKUP_INTERVAL_SECONDS:-86400}"
 RETAIN_DAYS="${BACKUP_RETAIN_DAYS:-7}"
 DEST=/backups
 
-mkdir -p "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid"
+mkdir -p "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo"
 
 log() { echo "[$(date -Iseconds)] $*"; }
 
@@ -153,10 +153,10 @@ upload_remote() {
 
 prune() {
     log "Pruning backups older than ${RETAIN_DAYS} days..."
-    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" -name "*.age" -mtime +"$RETAIN_DAYS" -delete
+    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" -name "*.age" -mtime +"$RETAIN_DAYS" -delete
     # Clears out partial archives from a run that was killed mid-dump, since
     # those don't match the *.age glob above and would otherwise pile up.
-    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" -name "*.age.tmp" -delete
+    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" -name "*.age.tmp" -delete
 }
 
 run_backup() {
@@ -167,6 +167,7 @@ run_backup() {
     backup_mariadb "$ts" || log "ERROR: MariaDB backup failed"
     backup_postgres "$ts" outline "$OUTLINE_PG_HOST" "${OUTLINE_PG_PORT:-5432}" "$OUTLINE_PG_USER" "$OUTLINE_PG_PASSWORD" "$OUTLINE_PG_DB" || log "ERROR: Outline PostgreSQL backup failed"
     backup_outline_files "$ts" || log "ERROR: Outline file storage backup failed"
+    backup_postgres "$ts" kaneo "$KANEO_PG_HOST" "${KANEO_PG_PORT:-5432}" "$KANEO_PG_USER" "$KANEO_PG_PASSWORD" "$KANEO_PG_DB" || log "ERROR: Kaneo PostgreSQL backup failed"
     backup_pocketid "$ts" || log "ERROR: PocketID backup failed"
     backup_pyramid "$ts" || log "ERROR: Pyramid backup failed"
     prune
