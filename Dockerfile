@@ -1,7 +1,7 @@
-FROM alpine:3.20
+FROM alpine:3.22
 
 RUN apk add --no-cache \
-    postgresql16-client \
+    postgresql17-client \
     mariadb-client \
     gzip \
     bash \

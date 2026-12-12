@@ -5,7 +5,7 @@ INTERVAL="${BACKUP_INTERVAL_SECONDS:-86400}"
 RETAIN_DAYS="${BACKUP_RETAIN_DAYS:-7}"
 DEST=/backups
 
-mkdir -p "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad"
+mkdir -p "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" "$DEST/openslides" "$DEST/penpot"
 
 log() { echo "[$(date -Iseconds)] $*"; }
 
@@ -144,6 +144,28 @@ backup_outline_files() {
     log "Saved: $out ($(du -sh "$out" | cut -f1))"
 }
 
+# Encrypted tarball of a directory: backup_dir <outfile> <srcdir> [tar args...]
+backup_dir() {
+    local out="$1" src="$2"; shift 2
+    local tmp="${out}.tmp"
+    if ! tar -C "$src" "$@" -czf - . | age -r "$AGE_RECIPIENT" -o "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv "$tmp" "$out"
+    log "Saved: $out ($(du -sh "$out" | cut -f1))"
+}
+
+backup_openslides_theme() {
+    log "Backing up OpenSlides theme files..."
+    backup_dir "$DEST/openslides/theme_${1}.tar.gz.age" /theme
+}
+
+backup_penpot_assets() {
+    log "Backing up Penpot assets..."
+    backup_dir "$DEST/penpot/assets_${1}.tar.gz.age" /data/penpot-assets
+}
+
 backup_heyform() {
     local ts="$1"
     local db_out="$DEST/heyform/${ts}.archive.gz.age"
@@ -197,10 +219,10 @@ upload_remote() {
 
 prune() {
     log "Pruning backups older than ${RETAIN_DAYS} days..."
-    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" -name "*.age" -mtime +"$RETAIN_DAYS" -delete
+    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" "$DEST/openslides" "$DEST/penpot" -name "*.age" -mtime +"$RETAIN_DAYS" -delete
     # Clears out partial archives from a run that was killed mid-dump, since
     # those don't match the *.age glob above and would otherwise pile up.
-    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" -name "*.age.tmp" -delete
+    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" "$DEST/openslides" "$DEST/penpot" -name "*.age.tmp" -delete
 }
 
 run_backup() {
@@ -214,6 +236,10 @@ run_backup() {
     backup_postgres "$ts" kaneo "$KANEO_PG_HOST" "${KANEO_PG_PORT:-5432}" "$KANEO_PG_USER" "$KANEO_PG_PASSWORD" "$KANEO_PG_DB" || log "ERROR: Kaneo PostgreSQL backup failed"
     backup_pocketid "$ts" || log "ERROR: PocketID backup failed"
     backup_pyramid "$ts" || log "ERROR: Pyramid backup failed"
+    backup_postgres "$ts" openslides "$OPENSLIDES_PG_HOST" "${OPENSLIDES_PG_PORT:-5432}" "$OPENSLIDES_PG_USER" "$OPENSLIDES_PG_PASSWORD" "$OPENSLIDES_PG_DB" || log "ERROR: OpenSlides PostgreSQL backup failed"
+    backup_openslides_theme "$ts" || log "ERROR: OpenSlides theme backup failed"
+    backup_postgres "$ts" penpot "$PENPOT_PG_HOST" "${PENPOT_PG_PORT:-5432}" "$PENPOT_PG_USER" "$PENPOT_PG_PASSWORD" "$PENPOT_PG_DB" || log "ERROR: Penpot PostgreSQL backup failed"
+    backup_penpot_assets "$ts" || log "ERROR: Penpot assets backup failed"
     backup_heyform "$ts" || log "ERROR: HeyForm backup failed"
     backup_cryptpad "$ts" || log "ERROR: CryptPad backup failed"
     prune
