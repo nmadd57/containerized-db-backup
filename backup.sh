@@ -5,7 +5,7 @@ INTERVAL="${BACKUP_INTERVAL_SECONDS:-86400}"
 RETAIN_DAYS="${BACKUP_RETAIN_DAYS:-7}"
 DEST=/backups
 
-mkdir -p "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo"
+mkdir -p "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad"
 
 log() { echo "[$(date -Iseconds)] $*"; }
 
@@ -144,6 +144,50 @@ backup_outline_files() {
     log "Saved: $out ($(du -sh "$out" | cut -f1))"
 }
 
+backup_heyform() {
+    local ts="$1"
+    local db_out="$DEST/heyform/${ts}.archive.gz.age"
+    local db_tmp="${db_out}.tmp"
+    local up_out="$DEST/heyform/uploads_${ts}.tar.gz.age"
+    local up_tmp="${up_out}.tmp"
+
+    log "Backing up HeyForm MongoDB..."
+    if ! mongodump --host "$HEYFORM_MONGO_HOST" --port "${HEYFORM_MONGO_PORT:-27017}" \
+        --username "$HEYFORM_MONGO_USER" --password "$HEYFORM_MONGO_PASSWORD" \
+        --authenticationDatabase admin --db "${HEYFORM_MONGO_DB:-heyform}" \
+        --archive --gzip --quiet \
+        | age -r "$AGE_RECIPIENT" -o "$db_tmp"; then
+        rm -f "$db_tmp"
+        return 1
+    fi
+    mv "$db_tmp" "$db_out"
+    log "Saved: $db_out ($(du -sh "$db_out" | cut -f1))"
+
+    log "Backing up HeyForm uploads..."
+    if ! tar -C /data/heyform-uploads -czf - . \
+        | age -r "$AGE_RECIPIENT" -o "$up_tmp"; then
+        rm -f "$up_tmp"
+        return 1
+    fi
+    mv "$up_tmp" "$up_out"
+    log "Saved: $up_out ($(du -sh "$up_out" | cut -f1))"
+}
+
+backup_cryptpad() {
+    local ts="$1"
+    local out="$DEST/cryptpad/${ts}.tar.gz.age"
+    local tmp="${out}.tmp"
+    log "Backing up CryptPad data..."
+    # onlyoffice is the bundled office suite (about 950 MB); the image provides it again
+    if ! tar -C /data/cryptpad --exclude='./onlyoffice' -czf - . \
+        | age -r "$AGE_RECIPIENT" -o "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv "$tmp" "$out"
+    log "Saved: $out ($(du -sh "$out" | cut -f1))"
+}
+
 upload_remote() {
     log "Uploading backups to $RCLONE_REMOTE..."
     rclone copy "$DEST" "$RCLONE_REMOTE" --include "*.age" -v
@@ -153,10 +197,10 @@ upload_remote() {
 
 prune() {
     log "Pruning backups older than ${RETAIN_DAYS} days..."
-    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" -name "*.age" -mtime +"$RETAIN_DAYS" -delete
+    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" -name "*.age" -mtime +"$RETAIN_DAYS" -delete
     # Clears out partial archives from a run that was killed mid-dump, since
     # those don't match the *.age glob above and would otherwise pile up.
-    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" -name "*.age.tmp" -delete
+    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" -name "*.age.tmp" -delete
 }
 
 run_backup() {
@@ -170,6 +214,8 @@ run_backup() {
     backup_postgres "$ts" kaneo "$KANEO_PG_HOST" "${KANEO_PG_PORT:-5432}" "$KANEO_PG_USER" "$KANEO_PG_PASSWORD" "$KANEO_PG_DB" || log "ERROR: Kaneo PostgreSQL backup failed"
     backup_pocketid "$ts" || log "ERROR: PocketID backup failed"
     backup_pyramid "$ts" || log "ERROR: Pyramid backup failed"
+    backup_heyform "$ts" || log "ERROR: HeyForm backup failed"
+    backup_cryptpad "$ts" || log "ERROR: CryptPad backup failed"
     prune
     upload_remote || log "ERROR: Remote upload failed"
     log "--- Backup run complete ---"

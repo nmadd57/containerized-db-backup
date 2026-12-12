@@ -7,7 +7,8 @@ RUN apk add --no-cache \
     bash \
     age \
     rclone \
-    sqlite
+    sqlite \
+    mongodb-tools
 
 COPY backup.sh /backup.sh
 RUN chmod +x /backup.sh
