@@ -5,7 +5,7 @@ INTERVAL="${BACKUP_INTERVAL_SECONDS:-86400}"
 RETAIN_DAYS="${BACKUP_RETAIN_DAYS:-7}"
 DEST=/backups
 
-mkdir -p "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" "$DEST/openslides" "$DEST/penpot"
+mkdir -p "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" "$DEST/openslides" "$DEST/penpot" "$DEST/odoo"
 
 log() { echo "[$(date -Iseconds)] $*"; }
 
@@ -210,6 +210,57 @@ backup_cryptpad() {
     log "Saved: $out ($(du -sh "$out" | cut -f1))"
 }
 
+# Odoo runs on a separate host. The backup key there is locked to a forced
+# command that accepts only: db, globals, filestore, config. Each verb streams
+# raw data to stdout; compression and encryption happen here. pg_dump runs
+# inside the remote Postgres 18 container (this image only ships the 17 client).
+odoo_stream() {
+    local verb="$1" key=/tmp/odoo_backup_key
+    install -m 600 /run/secrets/odoo_backup_key "$key" || return 1
+    ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes \
+        -o UserKnownHostsFile=/etc/ssh/odoo_known_hosts -o StrictHostKeyChecking=yes \
+        -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
+        "${ODOO_SSH_USER}@${ODOO_SSH_HOST}" "$verb"
+}
+
+# backup_odoo_part <ts> <verb> <suffix> <compress: yes|no>
+backup_odoo_part() {
+    local ts="$1" verb="$2" suffix="$3" compress="$4"
+    local out="$DEST/odoo/${ts}.${suffix}.age"
+    local tmp="${out}.tmp"
+    local rc=0
+    if [ "$compress" = yes ]; then
+        odoo_stream "$verb" | gzip -c | age -r "$AGE_RECIPIENT" -o "$tmp" || rc=$?
+    else
+        odoo_stream "$verb" | age -r "$AGE_RECIPIENT" -o "$tmp" || rc=$?
+    fi
+    rm -f /tmp/odoo_backup_key
+    # A near-empty result means the remote command produced nothing useful.
+    if [ "$rc" -ne 0 ] || [ "$(stat -c %s "$tmp" 2>/dev/null || echo 0)" -lt 200 ]; then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv "$tmp" "$out"
+    log "Saved: $out ($(du -sh "$out" | cut -f1))"
+}
+
+backup_odoo() {
+    local ts="$1" rc=0
+    if [ -z "${ODOO_SSH_HOST:-}" ] || [ -z "${ODOO_SSH_USER:-}" ]; then
+        log "ERROR: ODOO_SSH_HOST/ODOO_SSH_USER not set"
+        return 1
+    fi
+    log "Backing up Odoo (database, roles, filestore, config)..."
+    # Order matters: the database first, then the filestore. Files are only
+    # added between the two steps, so extra files are harmless, whereas the
+    # reverse order could leave database rows pointing at missing files.
+    backup_odoo_part "$ts" db        db.dump           no  || rc=1
+    backup_odoo_part "$ts" globals   globals.sql.gz    yes || rc=1
+    backup_odoo_part "$ts" filestore filestore.tar.gz  yes || rc=1
+    backup_odoo_part "$ts" config    config.tar.gz     yes || rc=1
+    return "$rc"
+}
+
 upload_remote() {
     log "Uploading backups to $RCLONE_REMOTE..."
     rclone copy "$DEST" "$RCLONE_REMOTE" --include "*.age" -v
@@ -219,10 +270,10 @@ upload_remote() {
 
 prune() {
     log "Pruning backups older than ${RETAIN_DAYS} days..."
-    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" "$DEST/openslides" "$DEST/penpot" -name "*.age" -mtime +"$RETAIN_DAYS" -delete
+    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" "$DEST/openslides" "$DEST/penpot" "$DEST/odoo" -name "*.age" -mtime +"$RETAIN_DAYS" -delete
     # Clears out partial archives from a run that was killed mid-dump, since
     # those don't match the *.age glob above and would otherwise pile up.
-    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" "$DEST/openslides" "$DEST/penpot" -name "*.age.tmp" -delete
+    find "$DEST/maas" "$DEST/cloudstack" "$DEST/outline" "$DEST/pocketid" "$DEST/pyramid" "$DEST/kaneo" "$DEST/heyform" "$DEST/cryptpad" "$DEST/openslides" "$DEST/penpot" "$DEST/odoo" -name "*.age.tmp" -delete
 }
 
 run_backup() {
@@ -242,6 +293,7 @@ run_backup() {
     backup_penpot_assets "$ts" || log "ERROR: Penpot assets backup failed"
     backup_heyform "$ts" || log "ERROR: HeyForm backup failed"
     backup_cryptpad "$ts" || log "ERROR: CryptPad backup failed"
+    backup_odoo "$ts" || log "ERROR: Odoo backup failed"
     prune
     upload_remote || log "ERROR: Remote upload failed"
     log "--- Backup run complete ---"
