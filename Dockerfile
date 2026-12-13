@@ -9,7 +9,8 @@ RUN apk add --no-cache \
     rclone \
     sqlite \
     mongodb-tools \
-    openssh-client
+    openssh-client \
+    tzdata
 
 COPY backup.sh /backup.sh
 RUN chmod +x /backup.sh

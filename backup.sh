@@ -1,7 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 
-INTERVAL="${BACKUP_INTERVAL_SECONDS:-86400}"
 RETAIN_DAYS="${BACKUP_RETAIN_DAYS:-7}"
 DEST=/backups
 
@@ -25,6 +24,12 @@ validate_config() {
     # that cannot be decrypted.
     if ! [[ "$AGE_RECIPIENT" =~ ^age1[a-z0-9]{10,}$ ]]; then
         log "ERROR: AGE_RECIPIENT does not look like an age public key (expected age1..., got: '${AGE_RECIPIENT:0:8}...')"
+        ok=0
+    fi
+
+    # BACKUP_TIME is the local time of day (TZ) for the daily run, HH:MM.
+    if ! [[ "${BACKUP_TIME:-}" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then
+        log "ERROR: BACKUP_TIME must be HH:MM (got: '${BACKUP_TIME:-}')"
         ok=0
     fi
 
@@ -303,7 +308,21 @@ validate_config || exit 1
 
 run_backup
 
+# Seconds until the next BACKUP_TIME in the container's timezone. The target
+# date is recomputed every time so daylight saving changes do not accumulate.
+seconds_until_next() {
+    local now target
+    now=$(date +%s)
+    target=$(date -d "$(date +%F) ${BACKUP_TIME}:00" +%s)
+    if [ "$target" -le "$now" ]; then
+        target=$(date -d "$(date -d "@$((now + 86400))" +%F) ${BACKUP_TIME}:00" +%s)
+    fi
+    echo $((target - now))
+}
+
 while true; do
-    sleep "$INTERVAL"
+    wait_s=$(seconds_until_next)
+    log "Next backup at $(date -d "@$(( $(date +%s) + wait_s ))" '+%F %H:%M %Z') (in ${wait_s}s)"
+    sleep "$wait_s"
     run_backup
 done
